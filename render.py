@@ -103,7 +103,19 @@ def _crop_commands(points, scaled_width, duration, path):
     return int(offsets[0])
 
 
-def _track_shot(samples, frame_width, prefer_center=True):
+def _shot_crop_windows(observations, duration, crop_width, cuts):
+    """Preserve independently valid camera shots when another shot is unsafe."""
+    boundaries=[0.]+sorted(t for t in cuts if 0<t<duration)+[duration]
+    windows=[]
+    for begin,end in zip(boundaries,boundaries[1:]):
+        local=[(t-begin,x,w) for t,x,w in observations if begin<=t<end]
+        points=_crop_track(local,end-begin,crop_width)
+        if points:
+            windows.append((begin,end,[(t+begin,x) for t,x in points]))
+    return windows
+
+
+def _track_shot(samples, frame_width, prefer_center=True, crop_width=None):
     """Anchor on the clearest foreground face in the shot, then track both ways.
 
     Starting at the first frame is unsafe: a camera may cut while the DJ is
@@ -115,12 +127,28 @@ def _track_shot(samples, frame_width, prefer_center=True):
     # subsequent tracking follows that subject even as they move off-center.
     largest_area = max((float(f[2]*f[3]) for _,_,faces in samples for f in faces), default=0)
     choices=[(float(f[2]*f[3]) *
-              (1 if not prefer_center or .15 <= float((f[0]+f[2]/2)/frame_width) <= .85 else .25),i,f)
+              (1 if not prefer_center else 1/(1+4*abs(float((f[0]+f[2]/2)/frame_width)-.5))),i,f)
              for i,(_,_,faces) in enumerate(samples) for f in faces
              if float(f[2]*f[3]) >= largest_area * .65]
     if not choices:
         return [(t,None,0.) for t,_,_ in samples]
     _,seed,seed_box=max(choices,key=lambda item:item[0])
+    center=float((seed_box[0]+seed_box[2]/2)/frame_width)
+    if crop_width is not None and any(
+            f[2]*f[3]>=seed_box[2]*seed_box[3]*.65 and
+            (max(f[0]+f[2],seed_box[0]+seed_box[2])-min(f[0],seed_box[0]))/frame_width>crop_width
+            for f in samples[seed][2]):
+        # Two comparably prominent people cannot both fit. Spatial tracking
+        # cannot establish which is the DJ, so preserve both in this shot.
+        return [(t,None,0.) for t,_,_ in samples]
+    # A close guest entering at the edge can dwarf the DJ. When another
+    # substantial subject is far away, identity is ambiguous: keep this shot
+    # wide instead of confidently following the nearer guest.
+    if not .3 <= center <= .7 and any(
+            f[2]*f[3]>=seed_box[2]*seed_box[3]*.3 and
+            abs(float((f[0]+f[2]/2)/frame_width)-center)>.3
+            for f in samples[seed][2]):
+        return [(t,None,0.) for t,_,_ in samples]
     return _track_face_seed(samples,frame_width,seed,seed_box)[0]
 
 
@@ -136,20 +164,18 @@ def _track_face_seed(samples, frame_width, seed, seed_box, crowd=False):
             t,gray,faces=samples[i]
             predicted=_flow_face_box(last_gray,gray,last_box)
             anchor=predicted if predicted is not None else last_box
-            if crowd:
-                # In an audience, faces can line up above one another. Match
-                # both axes so a passing foreground head cannot steal a track.
-                eligible=[]
-                for face in faces:
-                    ratio=float(face[2]*face[3])/max(1,float(anchor[2]*anchor[3]))
-                    dx=float(face[0]+face[2]/2-anchor[0]-anchor[2]/2)
-                    dy=float(face[1]+face[3]/2-anchor[1]-anchor[3]/2)
-                    if .5 <= ratio <= 2 and abs(dx)<max(anchor[2]*1.2,frame_width*.04) and abs(dy)<anchor[3]*1.2:
-                        eligible.append((dx*dx+dy*dy,face))
-                chosen=min(eligible,key=lambda item:item[0])[1] if eligible else None
-            else:
-                chosen=_select_foreground_face(faces,float((anchor[0]+anchor[2]/2)/frame_width),
-                                               frame_width,float(anchor[2]*anchor[3]))
+            # Match both axes and scale the search to the face, not a large
+            # fraction of the frame. Otherwise a nearby guest can steal the
+            # DJ track when the DJ bends down to work the decks.
+            eligible=[]
+            reach=1.2 if crowd else 1.5
+            for face in faces:
+                ratio=float(face[2]*face[3])/max(1,float(anchor[2]*anchor[3]))
+                dx=float(face[0]+face[2]/2-anchor[0]-anchor[2]/2)
+                dy=float(face[1]+face[3]/2-anchor[1]-anchor[3]/2)
+                if (.5 if crowd else .45) <= ratio <= (2 if crowd else 2.5) and abs(dx)<max(anchor[2]*reach,frame_width*.04) and abs(dy)<anchor[3]*reach:
+                    eligible.append((dx*dx+dy*dy,face))
+            chosen=min(eligible,key=lambda item:item[0])[1] if eligible else None
             if chosen is not None:
                 last_seen=t
                 direct_times.append(t)
@@ -285,13 +311,13 @@ def _face_crop_plan(source, start, duration, src_w, src_h, region=None, reaction
                 tracked,windows=_track_crowd_shot(shot,sample_width,crop_width,begin,end)
                 observations.extend(tracked);reaction_windows.extend(windows)
             else:
-                observations.extend(_track_shot(shot,sample_width))
+                observations.extend(_track_shot(shot,sample_width,True,crop_width))
     coverage=sum(o[1] is not None for o in observations)/max(1,len(observations))
     plan=_crop_track(observations,duration,min(1.,src_h*W/H/src_w),cuts)
     if plan is None and not reaction:
         # Centrality is only a preference: a DJ can legitimately be near an
         # edge. Try the prominent foreground anchor before abandoning crop.
-        alternate = [o for shot in shots if shot for o in _track_shot(shot,sample_width,False)]
+        alternate = [o for shot in shots if shot for o in _track_shot(shot,sample_width,False,crop_width)]
         alternate_plan = _crop_track(alternate,duration,min(1.,src_h*W/H/src_w),cuts)
         if alternate_plan is not None:
             observations,plan = alternate,alternate_plan
@@ -302,6 +328,12 @@ def _face_crop_plan(source, start, duration, src_w, src_h, region=None, reaction
         plan=[point for _,_,points in reaction_windows for point in points]
         info['closeup_windows']=[[round(lo,3),round(hi,3)] for lo,hi,_ in reaction_windows]
         info['moving']=max(x for _,x in plan)-min(x for _,x in plan)>.01
+    if not reaction and plan is None:
+        windows=_shot_crop_windows(observations,duration,crop_width,cuts)
+        if windows:
+            plan=[point for _,_,points in windows for point in points]
+            info['closeup_windows']=[[round(lo,3),round(hi,3)] for lo,hi,_ in windows]
+            info['moving']=max(x for _,x in plan)-min(x for _,x in plan)>.01
     print(f"    [smart-crop] {'tracked' if plan else 'wide fallback'}: {info}")
     return plan,info
 
@@ -539,8 +571,8 @@ def _render_clip(source, clip, out_path, watermark, visualizer,
         if face_x_frac is None:
             framing = "fit"
             face_x_frac = .5
-    closeup_windows=clip.get('tracking',{}).get('closeup_windows',[]) if crowd_focus and crop_plan else []
-    clip["framing_applied"] = 'reaction_mixed' if closeup_windows else framing
+    closeup_windows=clip.get('tracking',{}).get('closeup_windows',[]) if crop_plan else []
+    clip["framing_applied"] = ('reaction_mixed' if crowd_focus else 'crop_mixed') if closeup_windows else framing
 
     # Always split the audio stream: one copy for the foreground waveform,
     # one copy for the fullscreen backdrop (or drained, if the source has video).
@@ -615,7 +647,7 @@ def _render_clip(source, clip, out_path, watermark, visualizer,
         # four-second face run can still make a useful close-up; one occlusion
         # must not discard all of the reliable parts of a crowd clip.
         tight=video_chain[len(audio_split):].replace('[0:v]','[close_src]').replace('[bg]','[close]')
-        enable='+'.join(f'between(t,{lo:.3f},{hi:.3f})' for lo,hi in closeup_windows)
+        enable='+'.join(f'gte(t,{lo:.3f})*lt(t,{hi:.3f})' for lo,hi in closeup_windows)
         wide=(f'[wide_src]{crowd_prefix}{TRACK_CLOCK},scale={W}:{H}:force_original_aspect_ratio=decrease:'
               f'force_divisible_by=2,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1[wide]')
         video_chain=f"{audio_split}[0:v]split=2[wide_src][close_src];{wide};{tight};[wide][close]overlay=0:0:enable='{enable}'[bg]"

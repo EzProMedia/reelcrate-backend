@@ -2,9 +2,12 @@
 import subprocess
 import numpy as np
 import render
+import pytest
 
 
-def test_reaction_video_switches_back_to_wide_during_tracking_gap(tmp_path,monkeypatch):
+@pytest.mark.parametrize('mode,framing,applied',[
+    ('crowd','reaction','reaction_mixed'),('transitions','crop','crop_mixed')])
+def test_reaction_video_switches_back_to_wide_during_tracking_gap(tmp_path,monkeypatch,mode,framing,applied):
     monkeypatch.setattr(render,'W',108)
     monkeypatch.setattr(render,'H',192)
     monkeypatch.setattr(render,'_visualizer_filter',lambda *args:('[amain]showwaves=s=108x10:mode=line:colors=yellow:draw=full,format=rgba[wave]',10))
@@ -14,9 +17,9 @@ def test_reaction_video_switches_back_to_wide_during_tracking_gap(tmp_path,monke
         'color=red:s=640x360:r=24000/1001:d=3,drawbox=x=320:y=0:w=320:h=360:color=blue:t=fill',
         '-f','lavfi','-i','sine=frequency=440:duration=3',
         '-c:v','libx264','-pix_fmt','yuv420p','-c:a','aac',str(source)],check=True)
-    clip={'selection_mode':'crowd','start_sec':0,'end_sec':3,'peak_sec':1.5}
-    assert render.render_clip(str(source),clip,str(output),hide_logo=True,show_caption=False,framing='reaction')
-    assert clip['framing_applied']=='reaction_mixed'
+    clip={'selection_mode':mode,'start_sec':0,'end_sec':3,'peak_sec':1.5}
+    assert render.render_clip(str(source),clip,str(output),hide_logo=True,show_caption=False,framing=framing)
+    assert clip['framing_applied']==applied
     pixels=subprocess.check_output(['ffmpeg','-v','error','-i',str(output),'-an','-pix_fmt','rgb24','-f','rawvideo','-'])
     frames=np.frombuffer(pixels,np.uint8).reshape(-1,192,108,3)
     assert len(frames)==90
