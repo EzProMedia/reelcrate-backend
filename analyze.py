@@ -118,15 +118,19 @@ def _preferred_tempo_candidate(candidates):
     """Resolve a strong bar-length repeat to an evidenced beat, when available.
 
     Syncopated bass can repeat every four beats more strongly than every beat.
-    Only prefer its half/quarter-period peak when that peak is nearly as strong;
-    never invent a faster tempo by multiplying a slow estimate without evidence.
+    A four-beat bass pattern may dominate even with clear weaker beat pulses.
+    Use an observed quarter-period peak in that case, but let its own strength
+    (and competing rhythms) determine confidence. Half-time remains stricter.
+    Never invent a faster tempo by multiplying without an observed peak.
     """
     best = candidates[0]
     if best[0] < 60:
         for candidate in candidates[1:]:
             bpm, strength, score = candidate
-            octave = min(abs(bpm / (best[0] * factor) - 1) for factor in (2, 4)) < .035
-            if 60 <= bpm <= 220 and octave and strength >= .3 and score >= best[2] * .85:
+            factor = min((2, 4), key=lambda f:abs(bpm / (best[0] * f) - 1))
+            octave = abs(bpm / (best[0] * factor) - 1) < .035
+            relative_strength = .4 if factor == 4 else .85
+            if 60 <= bpm <= 220 and octave and strength >= .3 and score >= best[2] * relative_strength:
                 return candidate
     return best
 

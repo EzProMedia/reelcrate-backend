@@ -379,6 +379,16 @@ def test_bar_length_repeat_prefers_a_strong_observed_beat_peak():
         assert _preferred_tempo_candidate(candidates)==candidates[0]
 
 
+def test_syncopated_bar_does_not_masquerade_as_confident_slow_tempo():
+    from analyze import _preferred_tempo_candidate
+    # Real mix regression: the bass repeats once a bar but the observed beat
+    # is near 124 BPM. Selecting it must retain that peak's lower strength,
+    # not borrow the bar repeat's high confidence.
+    candidates=[(30.98,.83,.75),(55.5,.52,.49),(70.4,.49,.47),(122.8,.35,.35)]
+    assert _preferred_tempo_candidate(candidates)==candidates[3]
+    assert _preferred_tempo_candidate([(31,.83,.75),(124,.2,.2)])==(31,.83,.75)
+
+
 @pytest.mark.parametrize('bpm',[70,130,140,174])
 def test_accented_beats_do_not_report_the_four_beat_bar(bpm):
     import numpy as np

@@ -109,3 +109,12 @@ Run `pytest -q test_regressions.py test_transitions_and_signups.py test_crowd.py
 The frontend prepares files before a separate save tap, preserving native Web Share user activation. It offers a ZIP blob download, individual downloads, and batches of at most three videos / 80 MB. Links refresh through owner-authenticated job status. Preparation errors retain retry controls; the UI never claims a file reached Photos merely because a download was requested. Browser download restrictions and native sharing targets vary; physical-device QA remains required.
 
 Reaction close-up is an optional crowd framing mode, not emotion recognition. Tracking operates on the selected audience region; when coverage is insufficient the full region remains visible without blur. Captions retain this preference. Transition previews display the estimated handover interval and offer playback from before that change; the estimator remains signal-based rather than song fingerprinting.
+
+
+## November 2026 framing and transition context
+
+Crowd face following compares persistent face tracks on both image axes. Clear runs of at least four seconds can use a close-up; uncertain intervals return to the selected audience view. `reaction_mixed` results retain the original `framing_requested=reaction` for caption edits. Detection requires repeated face observations and does not infer emotion.
+
+Transition selection now requires four seconds of settled incoming musical features and at least eight seconds of exported context on each side. Long handovers may qualify only at 60 seconds. This improves clip timing but does not establish track identity: recurring sections and unfamiliar mixes still require real-recording review. Selection never fills a shortfall with energy peaks. Run `pytest -q` for the isolated suite, including a real FFmpeg framing test.
+
+Automatic transition picks require a stronger combined musical change (score >= 1.0) and confident rhythm on both sides, even with All BPM selected. Candidates are ranked by evidence before applying the requested count, regardless of input ordering. This favors precision over coverage; sparse intros, outros, and weak section changes may return fewer clips. BPM estimation can select an observed four-times-faster pulse when the strongest bass repetition is bar-length, retaining the actual beat peak's confidence rather than the bar's confidence. Half/double-time interpretation is still ambiguous for some music; a selected BPM range resolves only supported estimates.

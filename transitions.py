@@ -53,6 +53,35 @@ def _cosine(a, b):
     return float(np.clip(1 - np.dot(a, b) / max(np.linalg.norm(a) * np.linalg.norm(b), 1e-9), 0, 2))
 
 
+def _settled_handover(trajectory, center):
+    """Require four seconds of settled music on both sides of a handover.
+
+    A verse or effect can briefly cross the profile midpoint before the mix
+    completes. Do not use that early crossing as the incoming-song boundary.
+    """
+    span = max(2, int(round(4 / FEATURE_STEP)))
+    candidates = []
+    for hi in range(span, len(trajectory)-span+1):
+        incoming = trajectory[hi:hi+span]
+        if np.min(incoming) < .8 or np.mean(incoming) < .85:
+            continue
+        outgoing = [lo for lo in range(span-1, hi)
+                    if np.max(trajectory[lo-span+1:lo+1]) <= .35
+                    and np.mean(trajectory[lo-span+1:lo+1]) <= .25]
+        if not outgoing:
+            continue
+        lo = outgoing[-1]
+        crossings = [k for k in range(lo+1, hi+1)
+                     if trajectory[k-1] < .5 <= trajectory[k]]
+        if crossings:
+            candidates.append((lo, hi, crossings[-1]))
+    if not candidates:
+        return None
+    # Prefer the completion nearest the coarse change, then its earliest
+    # qualifying incoming run. Later stable windows must not stretch the mix.
+    return min(candidates, key=lambda c: (abs(c[2]-center), c[1]))
+
+
 def find_boundaries(features):
     ch = np.asarray(features['chroma'], dtype=float)
     mf = np.asarray(features['mfcc'], dtype=float)
@@ -86,7 +115,7 @@ def find_boundaries(features):
         i = r['frame']
         # Two independent cues and persistent separation are required. A single
         # loud hit, key flourish, or instrument entrance cannot fill the quota.
-        if (r['tonal'] < .035 or r['timbre'] < .18 or r['score'] < .65 or
+        if (r['tonal'] < .035 or r['timbre'] < .18 or r['score'] < 1.0 or
                 r['within'] > r['tonal'] * .2 or r['farther'] < r['tonal'] * .35):
             continue
         if min(np.median(rms[i-48:i-12]), np.median(rms[i+12:i+48])) < .003:
@@ -125,15 +154,22 @@ def find_boundaries(features):
                      if trajectory[k-1] < .5 <= trajectory[k]]
         if not crossings:
             continue
-        mid = min(crossings, key=lambda k: abs(k-40))
-        left = [k for k in range(mid) if trajectory[k] <= .3]
-        right = [k for k in range(mid+1, len(trajectory)) if trajectory[k] >= .7]
+        initial_mid = min(crossings, key=lambda k: abs(k-40))
+        left = [k for k in range(initial_mid) if trajectory[k] <= .3]
+        right = [k for k in range(initial_mid+1, len(trajectory)) if trajectory[k] >= .7]
         if not left or not right:
             continue
-        lo, hi = left[-1], right[0]
-        # Require stable incoming and outgoing music around the handover.
-        if np.mean(trajectory[max(0, lo-6):lo+1]) > .35 or np.mean(trajectory[hi:hi+7]) < .65:
+        initial_lo, initial_hi = left[-1], right[0]
+        if (np.mean(trajectory[max(0, initial_lo-6):initial_lo+1]) > .35 or
+                np.mean(trajectory[initial_hi:initial_hi+7]) < .65):
             continue
+        settled = _settled_handover(trajectory, 40)
+        if settled is None:
+            continue
+        lo, hi, mid = settled
+        # Settling is an additional check, not permission to shorten an
+        # already detected blend or turn a rejected fluctuation into a mix.
+        lo, hi = min(lo, initial_lo), max(hi, initial_hi)
         # The feature midpoint can lag the first incoming vocal or an echo-out.
         # Preserve the coarse change region too, not just its steepest instant.
         # A timbre-dominated change may be the end of a spoken intro or a
@@ -150,9 +186,9 @@ def find_boundaries(features):
 
 
 def select_transition_clips(boundaries, duration, num_clips, clip_len_sec, variation_seed=0):
-    """Keep the entire estimated handover plus >=4s of each side. No filler."""
-    context = max(4, min(10, clip_len_sec * .2))
-    candidates = list(boundaries)
+    """Keep the entire estimated handover plus >=8s of each side. No filler."""
+    context = max(8, min(12, clip_len_sec * .2))
+    candidates = sorted(boundaries, key=lambda c: -c['score'])
     if variation_seed:
         rng = random.Random(variation_seed)
         candidates.sort(key=lambda c: -(c['score'] * rng.uniform(.9, 1.1)))
@@ -200,7 +236,11 @@ def detect_transitions(audio_path, num_clips=5, clip_len_sec=30, genre='all',
                     tempos.append((adjusted, confidence, bpm))
             c['tempo_before'], c['tempo_after'] = [dict(bpm=round(b,1) if cf>=.55 and b else None,
                 confidence=round(cf,2)) for b,cf,_ in tempos]
-            if bpm_range and any(cf < .55 or not b for b,cf,_ in tempos):
+            # A profile change alone can be a sparse intro gaining drums, or
+            # an outro losing them. Require reliable rhythmic material on both
+            # sides even with no BPM filter. This is deliberately conservative:
+            # return fewer clips rather than fill a quota with uncertain mixes.
+            if any(cf < .55 or not b for b,cf,_ in tempos):
                 c['genre_match'] = False
                 continue
             # Only show one number when both sides support that same tempo.

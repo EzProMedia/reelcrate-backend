@@ -52,6 +52,44 @@ def test_requested_number_never_filled_with_nontransitions():
     assert len(clips)==1 # overlapping exports are not used to pad the number.
 
 
+def test_transition_selection_ranks_evidence_before_timeline_order():
+    events=[dict(transition_start_sec=t,transition_end_sec=t+4,peak_sec=t+2,score=score)
+            for t,score in [(50,1.1),(100,2.5),(150,1.5)]]
+    clips=select_transition_clips(events,200,1,30)
+    assert clips[0]['peak_sec']==102
+
+
+def test_brief_profile_crossing_does_not_finish_the_handover():
+    from transitions import _settled_handover
+    trajectory=np.r_[np.full(24,.1),np.full(5,.58),np.full(5,.4),
+                     np.linspace(.4,.9,8),np.full(30,.9)]
+    lo,hi,mid=_settled_handover(trajectory,27)
+    assert lo==23 and hi>=38 and mid>=35
+    assert _settled_handover(np.r_[np.full(24,.1),np.full(5,.8),np.full(40,.1)],27) is None
+
+
+def test_long_handover_requires_sixty_seconds_and_keeps_incoming_context():
+    event=dict(transition_start_sec=493,transition_end_sec=511,peak_sec=509,score=1)
+    assert select_transition_clips([event],600,3,30)==[]
+    clip=select_transition_clips([event],600,3,60)[0]
+    assert clip['start_sec']<=481 and clip['end_sec']>=523
+
+
+def test_all_bpm_does_not_admit_a_change_without_two_reliable_rhythms(tmp_path,monkeypatch):
+    import transitions,analyze
+    path=tmp_path/'rhythm.wav';sf.write(path,music([110,220],seconds=150),11025)
+    monkeypatch.setattr(transitions,'extract_features',lambda _:dict(duration=150))
+    monkeypatch.setattr(transitions,'find_boundaries',lambda _:[
+        dict(transition_start_sec=70,transition_end_sec=80,peak_sec=75,score=3)])
+    estimates=iter([(49.5,.26),(140.1,.48)])
+    monkeypatch.setattr(analyze,'_stable_bpm',lambda *_:next(estimates))
+    with pytest.raises(ValueError,match='No clear music transitions'):
+        transitions.detect_transitions(path,genre='all')
+    estimates=iter([(120,.9),(120,.9)])
+    clips=transitions.detect_transitions(path,genre='all')
+    assert len(clips)==1 and clips[0]['local_bpm']==120
+
+
 @pytest.fixture(autouse=True)
 def signup_storage(tmp_path,monkeypatch):
     monkeypatch.setattr(main,'WAITLIST_FILE',tmp_path/'waitlist.json')
