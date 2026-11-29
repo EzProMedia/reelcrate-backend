@@ -364,6 +364,9 @@ async def process_job(job_id: str, source_path: Path, genre: str,
         protected = sum(c.get("framing_requested") in ("crop", "reaction") and c.get("framing") == "fit" for c in rendered)
         if protected:
             warnings.append(f"Kept the full shot in {protected} clips because a reliable close-up could not be maintained.")
+        mixed=sum(c.get('framing')=='reaction_mixed' for c in rendered)
+        if mixed:
+            warnings.append(f"Used close-ups while a face stayed clear in {mixed} clips, returning to your selected audience view when tracking was uncertain.")
         if len(rendered) < num_clips:
             warnings.append(f"Made {len(rendered)} of {num_clips} requested clips. " + ("Only clear transitions that fit your length and BPM range are included; ordinary peaks were not added. Try 60 seconds or a wider BPM range." if selection_mode == "transitions" else "Only visible crowd activity that fits your length and BPM range is included; music peaks were not added." if selection_mode == "crowd" else "Try fewer clips or a wider BPM range. A short set or a failed render can also reduce the total."))
         if any(not c.get("genre_match", True) for c in rendered):

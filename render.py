@@ -121,7 +121,14 @@ def _track_shot(samples, frame_width, prefer_center=True):
     if not choices:
         return [(t,None,0.) for t,_,_ in samples]
     _,seed,seed_box=max(choices,key=lambda item:item[0])
+    return _track_face_seed(samples,frame_width,seed,seed_box)[0]
+
+
+def _track_face_seed(samples, frame_width, seed, seed_box, crowd=False):
+    """Follow one spatially consistent face, with bounded occlusion bridging."""
+    import numpy as np
     observations={seed:(samples[seed][0],float((seed_box[0]+seed_box[2]/2)/frame_width),float(seed_box[2]/frame_width))}
+    direct_times=[samples[seed][0]]
     for direction in (-1,1):
         last_box=np.array(seed_box,dtype=np.float32)
         last_gray=samples[seed][1];last_seen=samples[seed][0]
@@ -129,11 +136,24 @@ def _track_shot(samples, frame_width, prefer_center=True):
             t,gray,faces=samples[i]
             predicted=_flow_face_box(last_gray,gray,last_box)
             anchor=predicted if predicted is not None else last_box
-            chosen=_select_foreground_face(faces,float((anchor[0]+anchor[2]/2)/frame_width),
-                                           frame_width,float(anchor[2]*anchor[3]))
+            if crowd:
+                # In an audience, faces can line up above one another. Match
+                # both axes so a passing foreground head cannot steal a track.
+                eligible=[]
+                for face in faces:
+                    ratio=float(face[2]*face[3])/max(1,float(anchor[2]*anchor[3]))
+                    dx=float(face[0]+face[2]/2-anchor[0]-anchor[2]/2)
+                    dy=float(face[1]+face[3]/2-anchor[1]-anchor[3]/2)
+                    if .5 <= ratio <= 2 and abs(dx)<max(anchor[2]*1.2,frame_width*.04) and abs(dy)<anchor[3]*1.2:
+                        eligible.append((dx*dx+dy*dy,face))
+                chosen=min(eligible,key=lambda item:item[0])[1] if eligible else None
+            else:
+                chosen=_select_foreground_face(faces,float((anchor[0]+anchor[2]/2)/frame_width),
+                                               frame_width,float(anchor[2]*anchor[3]))
             if chosen is not None:
                 last_seen=t
-            elif predicted is not None and abs(t-last_seen)<=4.:
+                direct_times.append(t)
+            elif predicted is not None and abs(t-last_seen)<=(1.5 if crowd else 4.):
                 chosen=predicted
             elif abs(t-last_seen)<=.75:
                 chosen=last_box
@@ -146,10 +166,66 @@ def _track_shot(samples, frame_width, prefer_center=True):
                 observations[i]=(t,float((x+w/2)/frame_width),float(w/frame_width))
                 last_box=np.array(chosen,dtype=np.float32)
             last_gray=gray
-    return [observations[i] for i in range(len(samples))]
+    return [observations[i] for i in range(len(samples))],direct_times
 
 
-def _face_crop_plan(source, start, duration, src_w, src_h, region=None):
+def _reaction_windows(observations, direct_times, crop_width, begin, end):
+    """Keep clear runs of at least four seconds; never pan through a blind gap."""
+    groups=[]
+    for observation in observations:
+        t,x,width=observation
+        if x is None:
+            continue
+        if not groups or t-groups[-1][-1][0]>.8:
+            groups.append([])
+        groups[-1].append(observation)
+    windows=[]
+    for group in groups:
+        lo=max(begin,group[0][0]);hi=min(end,group[-1][0]+1/FPS)
+        hits=sum(lo<=t<=hi for t in direct_times)
+        if hi-lo<4 or hits<len(group)*.5:
+            continue
+        local=[(t-lo,x,w) for t,x,w in group]
+        points=_crop_track(local,hi-lo,crop_width)
+        if points:
+            windows.append((lo,hi,[(t+lo,x) for t,x in points]))
+    return windows
+
+
+def _track_crowd_shot(samples, frame_width, crop_width, begin, end):
+    """Prefer a face that stays visible over the largest passing spectator.
+
+    Inspect at most eight spatially distinct anchors. Require real detections
+    in at least half of each clear run; optical flow cannot qualify a face alone.
+    """
+    import numpy as np
+    choices=sorted(((float(f[2]*f[3]),i,f) for i,(_,_,faces) in enumerate(samples)
+                    for f in faces if f[2]>=12 and f[3]>=12),key=lambda item:-item[0])
+    anchors=[]
+    for area,i,face in choices:
+        cx,cy=face[0]+face[2]/2,face[1]+face[3]/2
+        if any(abs(cx-(f[0]+f[2]/2))<frame_width*.08 and
+               abs(cy-(f[1]+f[3]/2))<max(face[3],f[3]) for _,f in anchors):
+            continue
+        anchors.append((i,face))
+        if len(anchors)==8:
+            break
+    best=None
+    for seed,face in anchors:
+        observations,direct_times=_track_face_seed(samples,frame_width,seed,face,crowd=True)
+        windows=_reaction_windows(observations,direct_times,crop_width,begin,end)
+        if not windows:
+            continue
+        local=[(t-begin,x,w) for t,x,w in observations]
+        valid=_crop_track(local,end-begin,crop_width) is not None
+        known=[o for o in observations if o[1] is not None]
+        score=(valid,sum(hi-lo for lo,hi,_ in windows),float(np.median([o[2] for o in known])))
+        if best is None or score>best[0]:
+            best=score,observations,windows
+    return (best[1],best[2]) if best else ([(t,None,0.) for t,_,_ in samples],[])
+
+
+def _face_crop_plan(source, start, duration, src_w, src_h, region=None, reaction=False):
     """Check every frame for shot changes; detect and track faces at 4 Hz.
 
     Decode through a temporary small video. Retain only sparse gray frames
@@ -161,12 +237,13 @@ def _face_crop_plan(source, start, duration, src_w, src_h, region=None):
     import numpy as np
     from crowd import region_filter
     prefix=region_filter(region)
-    detector=cv2.FaceDetectorYN.create(str(FACE_MODEL),"",(640,360),.8,.3,1000)
+    sample_width=min(960,src_w)//2*2 if reaction else 640
+    detector=cv2.FaceDetectorYN.create(str(FACE_MODEL),"",(sample_width,360),.8,.3,1000)
     observations,cuts,shots=[],[],[[]]
     with tempfile.TemporaryDirectory(prefix="reelcrate-track-") as folder:
         sample=str(Path(folder)/"tracking.mp4")
         subprocess.run(["ffmpeg","-nostdin","-v","error","-y","-ss",str(start),
-                        "-t",str(duration),"-i",source,"-an","-vf",f"{prefix}{TRACK_CLOCK},scale=640:-2,setsar=1",
+                        "-t",str(duration),"-i",source,"-an","-vf",f"{prefix}{TRACK_CLOCK},scale={sample_width}:-2,setsar=1",
                         "-c:v","libx264","-preset","ultrafast","-crf","18",sample],
                        check=True,capture_output=True,timeout=max(45,duration*2))
         capture=cv2.VideoCapture(sample)
@@ -199,21 +276,32 @@ def _face_crop_plan(source, start, duration, src_w, src_h, region=None):
                 shots[-1].append((t,cv2.cvtColor(frame,cv2.COLOR_BGR2GRAY),faces))
         finally:
             capture.release()
-    for shot in shots:
+    crop_width=min(1.,src_h*W/H/src_w)
+    boundaries=[0.]+cuts+[duration]
+    reaction_windows=[]
+    for shot,begin,end in zip(shots,boundaries,boundaries[1:]):
         if shot:
-            observations.extend(_track_shot(shot,640))
+            if reaction:
+                tracked,windows=_track_crowd_shot(shot,sample_width,crop_width,begin,end)
+                observations.extend(tracked);reaction_windows.extend(windows)
+            else:
+                observations.extend(_track_shot(shot,sample_width))
     coverage=sum(o[1] is not None for o in observations)/max(1,len(observations))
     plan=_crop_track(observations,duration,min(1.,src_h*W/H/src_w),cuts)
-    if plan is None:
+    if plan is None and not reaction:
         # Centrality is only a preference: a DJ can legitimately be near an
         # edge. Try the prominent foreground anchor before abandoning crop.
-        alternate = [o for shot in shots if shot for o in _track_shot(shot,640,False)]
+        alternate = [o for shot in shots if shot for o in _track_shot(shot,sample_width,False)]
         alternate_plan = _crop_track(alternate,duration,min(1.,src_h*W/H/src_w),cuts)
         if alternate_plan is not None:
             observations,plan = alternate,alternate_plan
             coverage=sum(o[1] is not None for o in observations)/max(1,len(observations))
     info={"coverage":round(coverage,3),"shots":len(cuts)+1,"samples":len(observations),
           "moving":bool(plan and max(x for _,x in plan)-min(x for _,x in plan)>.01)}
+    if reaction and plan is None and reaction_windows:
+        plan=[point for _,_,points in reaction_windows for point in points]
+        info['closeup_windows']=[[round(lo,3),round(hi,3)] for lo,hi,_ in reaction_windows]
+        info['moving']=max(x for _,x in plan)-min(x for _,x in plan)>.01
     print(f"    [smart-crop] {'tracked' if plan else 'wide fallback'}: {info}")
     return plan,info
 
@@ -442,7 +530,7 @@ def _render_clip(source, clip, out_path, watermark, visualizer,
     if has_video and framing == "crop" and src_w > 0 and src_h > 0:
         try:
             crop_plan, tracking = _face_crop_plan(source, start, duration, src_w, src_h,
-                **({"region": clip.get("crowd_region")} if crowd_focus else {}))
+                **({"region": clip.get("crowd_region"),"reaction":True} if crowd_focus else {}))
             clip["tracking"] = tracking
             face_x_frac = crop_plan[0][1] if crop_plan else None
         except Exception as e:
@@ -451,7 +539,8 @@ def _render_clip(source, clip, out_path, watermark, visualizer,
         if face_x_frac is None:
             framing = "fit"
             face_x_frac = .5
-    clip["framing_applied"] = framing
+    closeup_windows=clip.get('tracking',{}).get('closeup_windows',[]) if crowd_focus and crop_plan else []
+    clip["framing_applied"] = 'reaction_mixed' if closeup_windows else framing
 
     # Always split the audio stream: one copy for the foreground waveform,
     # one copy for the fullscreen backdrop (or drained, if the source has video).
@@ -520,6 +609,16 @@ def _render_clip(source, clip, out_path, watermark, visualizer,
             f"colorchannelmixer=rr=1:gg=0.72:bb=0.18:aa=0.80[bgcqt];"
             f"[bgbase][bgcqt]overlay=0:0,format=yuv420p[bg]"
         )
+
+    if closeup_windows:
+        # Keep the selected audience view during uncertain intervals. A clear
+        # four-second face run can still make a useful close-up; one occlusion
+        # must not discard all of the reliable parts of a crowd clip.
+        tight=video_chain[len(audio_split):].replace('[0:v]','[close_src]').replace('[bg]','[close]')
+        enable='+'.join(f'between(t,{lo:.3f},{hi:.3f})' for lo,hi in closeup_windows)
+        wide=(f'[wide_src]{crowd_prefix}{TRACK_CLOCK},scale={W}:{H}:force_original_aspect_ratio=decrease:'
+              f'force_divisible_by=2,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1[wide]')
+        video_chain=f"{audio_split}[0:v]split=2[wide_src][close_src];{wide};{tight};[wide][close]overlay=0:0:enable='{enable}'[bg]"
 
     # Compose: bg → overlay waveform near bottom → drawtext stack
     text_chain = ",".join(text_filters) or "null"
