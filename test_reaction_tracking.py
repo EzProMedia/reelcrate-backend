@@ -36,6 +36,25 @@ def test_comparable_people_that_cannot_fit_are_not_misidentified_as_dj():
     assert all(x is None for _,x,_ in render._track_shot(samples,640,crop_width=.316))
 
 
+def test_bending_dj_does_not_hand_crop_to_smaller_guest(monkeypatch):
+    monkeypatch.setattr(render,'_flow_face_box',lambda *args:None)
+    dj=np.array([300.,120.,25.,32.])
+    guest=np.array([315.,97.,17.,22.])
+    bystander=np.array([200.,100.,15.,20.])
+    samples=[(i*.25,np.zeros((360,640),np.uint8),
+              [guest,bystander] if i<4 else [dj,guest]) for i in range(12)]
+    for centered in [True,False]:
+        assert all(x is None for _,x,_ in render._track_shot(samples,640,centered,.316))
+
+
+def test_single_subject_can_move_and_change_scale(monkeypatch):
+    monkeypatch.setattr(render,'_flow_face_box',lambda *args:None)
+    small=np.array([315.,97.,17.,22.]);large=np.array([300.,120.,25.,32.])
+    samples=[(i*.25,np.zeros((360,640),np.uint8),
+              [small] if i<4 else [large]) for i in range(12)]
+    assert all(x is not None for _,x,_ in render._track_shot(samples,640,crop_width=.316))
+
+
 def test_crowd_prefers_visible_face_over_larger_passing_head(monkeypatch):
     monkeypatch.setattr(render,'_flow_face_box',lambda *args:None)
     samples=[]

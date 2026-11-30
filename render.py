@@ -149,7 +149,20 @@ def _track_shot(samples, frame_width, prefer_center=True, crop_width=None):
             abs(float((f[0]+f[2]/2)/frame_width)-center)>.3
             for f in samples[seed][2]):
         return [(t,None,0.) for t,_,_ in samples]
-    return _track_face_seed(samples,frame_width,seed,seed_box)[0]
+    observations = _track_face_seed(samples,frame_width,seed,seed_box)[0]
+    for i in range(1,len(observations)):
+        _,old_x,old_width=observations[i-1]
+        _,new_x,new_width=observations[i]
+        if old_x is None or new_x is None or min(old_width,new_width)<=0:
+            continue
+        # An occluded DJ can be replaced by a smaller guest behind them.
+        # A simultaneous position/scale jump with multiple visible faces is
+        # ambiguous; preserve this shot instead of panning toward that guest.
+        scale=max(old_width,new_width)/min(old_width,new_width)
+        if (scale>1.35 and abs(new_x-old_x)>.5*min(old_width,new_width)
+                and max(len(samples[i-1][2]),len(samples[i][2]))>1):
+            return [(t,None,0.) for t,_,_ in samples]
+    return observations
 
 
 def _track_face_seed(samples, frame_width, seed, seed_box, crowd=False):
