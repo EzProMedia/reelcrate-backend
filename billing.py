@@ -187,6 +187,10 @@ async def checkout(req: CheckoutReq = CheckoutReq(), email: str = Depends(curren
     customer_id = await _get_or_create_customer(email, u.get("name", ""))
 
     session_kwargs = dict(
+        # Scope the public name to Reelcrate's hosted Checkout. The shared
+        # Stripe account and webhook API versions stay unchanged.
+        stripe_version="2025-12-15.clover",
+        branding_settings={"display_name": "DJEZ1 LLC"},
         mode="subscription",
         customer=customer_id,
         line_items=[{"price": price_id, "quantity": 1}],

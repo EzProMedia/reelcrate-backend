@@ -91,7 +91,7 @@ def _wrap(title_html: str, body_html: str, cta_html: str = "") -> str:
     </td></tr>
     {cta_html and f'<tr><td style="padding:0 36px 28px 36px" align="left">{cta_html}</td></tr>' or ''}
     <tr><td style="padding:18px 36px 30px 36px;border-top:1px solid #222;font-size:11px;color:#666">
-      Reelcrate · DJ set → ready-to-post clips · <a href="{APP_URL}" style="color:#f5c518;text-decoration:none">reelcrate.app</a>
+      Reelcrate · DJEZ1 LLC · <a href="{APP_URL}" style="color:#f5c518;text-decoration:none">reelcrate.app</a>
     </td></tr>
   </table>
 </td></tr></table>
@@ -108,9 +108,9 @@ def send_verify_email(to: str, name: str, token: str) -> bool:
     # Link goes to the backend — it marks the account verified, then 307-redirects
     # the browser to APP_URL/app/?verified=1 which the frontend renders as ✓.
     link = f"{BACKEND_URL}/api/auth/verify?token={token}"
-    title = f"Verify your email to start uploading"
+    title = "Verify your Reelcrate email"
     body = (f'Hey {name or "DJ"} —<br><br>'
-            f'Tap the button below to verify {to} and unlock uploads. '
+            f'Tap the button below to verify {to}. You’ll need a trial or active plan to upload a set. '
             f'The link is good for 24 hours.<br><br>'
             f'<span style="color:#888;font-size:12px">If you didn\'t create a Reelcrate account, you can ignore this.</span>')
     return send_email(to, "Verify your Reelcrate email",
@@ -142,8 +142,8 @@ def send_waitlist_welcome(to: str, name: str = "") -> bool:
             f'<b>How to redeem:</b><br>'
             f'&nbsp;1. Tap the button below → sign up with this email<br>'
             f'&nbsp;2. Start your 14-day free trial (no card charged for 14 days)<br>'
-            f'&nbsp;3. At Stripe checkout, enter <b>FOUNDER40</b> in the promo field<br>'
-            f'&nbsp;4. You\'re locked in at $9.50/mo for life<br><br>'
+            f'&nbsp;3. Choose monthly and check for <b>FOUNDER40</b> at Stripe checkout<br>'
+            f'&nbsp;4. Confirm only if you see <b>$9.50/month</b> after the trial<br><br>'
             f'<b>What Reelcrate does:</b> upload a set (audio or video, up to 2 GB), choose transitions or energy moments, and pick your look, '
             f'then preview your 9:16 clips with animated visualizers, optional captions and your own logo. Download and post to Reels, TikTok or Shorts.<br><br>'
             f'<b>Heads up:</b> only 40 founder spots. Once they\'re gone, the code expires and it\'s regular pricing from there.<br><br>'
